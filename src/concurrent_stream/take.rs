@@ -3,7 +3,7 @@ use pin_project::pin_project;
 use super::{ConcurrentStream, Consumer, ConsumerState};
 use core::future::Future;
 use core::num::NonZeroUsize;
-use core::pin::Pin;
+use core::pin::{pin, Pin};
 
 /// A concurrent iterator that only iterates over the first `n` iterations of `iter`.
 ///
@@ -32,6 +32,9 @@ impl<CS: ConcurrentStream> ConcurrentStream for Take<CS> {
     where
         C: Consumer<Self::Item, Self::Future>,
     {
+        if self.limit == 0 {
+            return pin!(consumer).flush().await;
+        }
         self.inner
             .drive(TakeConsumer {
                 inner: consumer,
@@ -48,7 +51,9 @@ impl<CS: ConcurrentStream> ConcurrentStream for Take<CS> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
+        let (lower, upper) = self.inner.size_hint();
+        let upper = upper.map_or(self.limit, |upper| upper.min(self.limit));
+        (lower.min(self.limit), Some(upper))
     }
 }
 
@@ -92,6 +97,20 @@ where
 mod test {
     use crate::prelude::*;
     use futures_lite::stream;
+
+    #[test]
+    fn take_none() {
+        futures_lite::future::block_on(async {
+            let v: Vec<_> = stream::repeat(1).co().take(0).collect().await;
+            assert!(v.is_empty());
+        });
+    }
+
+    #[test]
+    fn size_hint() {
+        assert_eq!(stream::repeat(1).co().take(2).size_hint(), (2, Some(2)));
+        assert_eq!(stream::iter([1]).co().take(2).size_hint(), (1, Some(1)));
+    }
 
     #[test]
     fn enumerate() {
